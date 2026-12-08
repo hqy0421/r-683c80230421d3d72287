@@ -172,6 +172,22 @@ h2 {
 .stop[data-phase="failed"] {
   border-color: var(--amber);
 }
+.stop[data-phase="breached"] {
+  border: 2px solid #a34539;
+  background: #fbf1ee;
+}
+.reconfirm {
+  margin-top: .8rem;
+  align-self: flex-start;
+  border-color: #a34539;
+  background: #a34539;
+  color: #fff;
+  font-weight: 650;
+}
+.reconfirm:hover:enabled {
+  background: #8a382e;
+  border-color: #8a382e;
+}
 .readout {
   font-size: clamp(1.5rem, 4vw, 3.4rem);
   font-weight: 650;

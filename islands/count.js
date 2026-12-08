@@ -19,7 +19,7 @@ export function mount(root, area) {
       }
       controls.output(value, note);
       controls.byKey.get('up').disabled = value >= area.max;
-      controls.byKey.get('down').disabled = value === 0;
+      controls.byKey.get('down').disabled = value <= 0;
     }
   };
 }

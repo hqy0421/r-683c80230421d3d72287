@@ -60,6 +60,7 @@ export function sectionCard(area, record, index, sealed) {
     <span data-phase>${sealed ? '已交班' : '服务端视图'}</span>
     <span data-activity>已操作 ${record.actions} 次</span>
   </footer>
+  <button type="button" class="reconfirm" data-reconfirm hidden>现场重核：以新读数闭合缺口</button>
 </section>`;
 }
 

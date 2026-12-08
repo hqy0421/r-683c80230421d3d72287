@@ -37,7 +37,11 @@ export class HandoffTimeline {
         maxReplayWait: null,
         visible: false,
         visits: 0,
-        error: null
+        error: null,
+        gapOpened: null,
+        gapReconfirmed: null,
+        overflow: 0,
+        dropped: 0
       });
     }
   }
@@ -78,6 +82,19 @@ export class HandoffTimeline {
     this.areas.get(id).error = error.message;
   }
 
+  gap(id, detail, now = this.clock()) {
+    const row = this.areas.get(id);
+    if (!row) return;
+    if (row.gapOpened === null) row.gapOpened = now;
+    row.overflow += detail.overflow ?? 0;
+    row.dropped += detail.dropped ?? 0;
+  }
+
+  gapClosed(id, now = this.clock()) {
+    const row = this.areas.get(id);
+    if (row?.gapOpened !== null) row.gapReconfirmed = now;
+  }
+
   rows() {
     return [...this.areas.values()].map(row => ({
       ...row,
@@ -95,12 +112,17 @@ export class HandoffTimeline {
     const allRequired = required.every(row => row.confirmed !== null)
       ? Math.max(...required.map(row => row.confirmed)) : null;
     const blocked = rows.filter(row => row.error).map(row => row.id);
+    const breached = rows.filter(row => row.gapOpened !== null && row.gapReconfirmed === null).map(row => row.id);
     return {
       firstSeen: earliest(rows, 'seen'),
       firstReady,
       allRequired,
       paintToFirst: interval(paint, firstReady),
       blocked,
+      breached,
+      gaps: rows.filter(row => row.gapOpened !== null).length,
+      overflow: rows.reduce((total, row) => total + row.overflow, 0),
+      dropped: rows.reduce((total, row) => total + row.dropped, 0),
       replay: rows.reduce((total, row) => total + row.replay, 0),
       live: rows.reduce((total, row) => total + row.live, 0),
       seen: rows.filter(row => row.seen !== null).length,

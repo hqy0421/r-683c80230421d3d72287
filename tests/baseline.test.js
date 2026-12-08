@@ -9,7 +9,9 @@ import { RoundChannel } from '../protocol/channel.js';
 import { revisionVector } from '../protocol/contract.js';
 import { compareState, readState } from '../protocol/reconcile.js';
 import { InputJournal } from '../replay/journal.js';
+import { AreaOwner } from '../replay/owner.js';
 import { VisibleQueue } from '../runtime/scheduler.js';
+import { reviewRound } from '../runtime/review.js';
 import { chooseStop } from '../runtime/route-index.js';
 import { HandoffTimeline } from '../observatory/timeline.js';
 import { analyzeBoundaries } from '../observatory/boundaries.js';
@@ -55,8 +57,8 @@ test('each reducer keeps its own domain and dispatch distinguishes unattended op
 test('journal rejects repeated serials and preserves unconsumed input when an editor throws', () => {
   const input = new InputJournal(route.sections);
   const first = { serial: 1, area: 'foyer', at: 0, verb: 'step', key: 'down' };
-  assert.equal(input.append(first), true);
-  assert.equal(input.append(first), false);
+  assert.equal(input.append(first), 'accepted');
+  assert.equal(input.append(first), 'rejected');
   input.append({ ...first, serial: 2, key: 'up' });
   assert.throws(() => input.drain('foyer', 'replay', item => {
     if (item.serial === 2) throw new Error('中断');
@@ -64,6 +66,33 @@ test('journal rejects repeated serials and preserves unconsumed input when an ed
   assert.equal(input.count('foyer'), 1);
   assert.equal(input.drain('foyer', 'replay', item => assert.equal(item.key, 'up')), 1);
   assert.equal(input.report().replay, 2);
+});
+
+test('journal enforces a per-area replay limit and reports overflow and discarded input', () => {
+  const limited = new InputJournal(route.sections, 2);
+  const click = serial => ({ serial, area: 'foyer', at: serial, verb: 'step', key: 'up' });
+  assert.equal(limited.append(click(1)), 'accepted');
+  assert.equal(limited.append(click(2)), 'accepted');
+  assert.equal(limited.append(click(3)), 'overflow');
+  assert.equal(limited.append(click(4)), 'overflow');
+  assert.equal(limited.count('foyer'), 2);
+  assert.equal(limited.overflowCount('foyer'), 2);
+  // 其他区域不受影响，仍可正常保存输入。
+  assert.equal(limited.append({ serial: 5, area: 'paper', at: 5, verb: 'select', key: 'watch' }), 'accepted');
+  assert.equal(limited.count('paper'), 1);
+  // 缺口打开时作废本区已排队的旧输入。
+  assert.equal(limited.discard('foyer'), 2);
+  assert.equal(limited.count('foyer'), 0);
+  assert.equal(limited.droppedCount('foyer'), 2);
+  const report = limited.report();
+  assert.equal(report.overflow, 2);
+  assert.equal(report.dropped, 2);
+  assert.equal(report.pending, 1);
+  // 现场速度不设上限时，输入不会因容量被拒。
+  const unlimited = new InputJournal(route.sections, null);
+  for (let serial = 1; serial <= 8; serial++) assert.equal(unlimited.append(click(serial)), 'accepted');
+  assert.equal(unlimited.count('foyer'), 8);
+  assert.equal(unlimited.report().overflow, 0);
 });
 
 test('viewport queue drops waiting offscreen work and does not start a mounted stop twice', async () => {
@@ -229,6 +258,91 @@ test('progress follows current browser ownership even when server already has a 
   const progress = progressSnapshot(route, owners, journal);
   assert.equal(progress.ready, 1);
   assert.equal(progress.readings[0].now, '12 人');
+});
+
+function stubRoot() {
+  const label = { textContent: '' };
+  const button = { hidden: true };
+  return {
+    dataset: {},
+    querySelector(selector) {
+      if (selector === '[data-phase]') return label;
+      if (selector === '[data-activity]') return label;
+      if (selector === '[data-reconfirm]') return button;
+      return null;
+    }
+  };
+}
+
+function stubEditor() {
+  const paints = [];
+  return { editor: { paint: value => paints.push(value) }, paints };
+}
+
+test('an input gap blocks the area, voids queued input and only closes on a fresh reconfirmation', () => {
+  const foyer = route.sections.find(area => area.id === 'foyer');
+  const owner = new AreaOwner(foyer, blankRecords(route).foyer, stubRoot());
+  const { editor, paints } = stubEditor();
+
+  // 接管前排队的输入在缺口打开时全部作废，不参与后续读数。
+  owner.transition('queued');
+  owner.openGap({ serial: 4, overflow: 2, dropped: 2 });
+  assert.equal(owner.phase, 'breached');
+  assert.ok(owner.gap);
+  assert.equal(owner.gap.reconfirmedAt, null);
+  assert.throws(() => owner.reconfirm(), /没有待闭合|尚未就绪/);
+
+  // 编辑器绑定后仍停在缺口态，不自动重放、不自动确认。
+  owner.bindOnly(editor);
+  assert.equal(owner.phase, 'breached');
+  assert.deepEqual(paints, [11]);
+  assert.equal(owner.row.confirmed, false);
+
+  // 巡检员现场重核：reconfirm 先回到 binding 再以当前读数确认，旧输入不补算。
+  const sealed = owner.reconfirm();
+  assert.equal(owner.phase, 'live');
+  assert.equal(owner.row.confirmed, true);
+  assert.notEqual(owner.gap.reconfirmedAt, null);
+  assert.equal(sealed.value, 11);
+  assert.equal(owner.row.replayed, 0);
+});
+
+test('handoff stays blocked until every actually affected area is reconfirmed, while other areas advance', () => {
+  const journal = new InputJournal(route.sections, 2);
+  const owners = new Map(route.sections.map(area => [
+    area.id, new AreaOwner(area, blankRecords(route)[area.id], stubRoot())
+  ]));
+  const channel = {
+    closed: false,
+    problem: '',
+    pending: new Map(),
+    busy: null,
+    settled: () => true,
+    status: () => '读数已同步'
+  };
+
+  // foyer 打开缺口；其余必巡点正常接管确认。
+  owners.get('foyer').transition('queued');
+  owners.get('foyer').openGap({ serial: 3, overflow: 1, dropped: 2 });
+  for (const id of ['paper', 'aisle']) {
+    const target = owners.get(id);
+    target.transition('queued');
+    target.transition('loading');
+    target.connect(stubEditor().editor);
+    target.confirm();
+  }
+  const blocked = reviewRound(route, owners, journal, channel);
+  assert.deepEqual(blocked.gaps, ['foyer']);
+  assert.equal(blocked.ready, false);
+  assert.match(blocked.issues.join(' '), /录入缺口待现场重核/);
+  assert.equal(blocked.next, 'foyer');
+
+  // 仅闭合受影响区域后才放行；附加点 annex 未接管不影响必巡交班。
+  owners.get('foyer').bindOnly(stubEditor().editor);
+  owners.get('foyer').reconfirm();
+  const ready = reviewRound(route, owners, journal, channel);
+  assert.deepEqual(ready.gaps, []);
+  assert.equal(ready.ready, true);
 });
 
 let server;

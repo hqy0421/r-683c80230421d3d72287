@@ -10,6 +10,12 @@ function diagnostics(report) {
   if (!report.browser.navigation) omissions.push('没有页面到达时序');
   const abandoned = report.areas.filter(area => area.error);
   if (abandoned.length) omissions.push('接管失败：' + abandoned.map(area => area.title).join('、'));
+  const openGaps = report.areas.filter(area => area.gapOpened !== null && area.gapReconfirmed === null);
+  if (openGaps.length) {
+    omissions.push('录入缺口未闭合：' + openGaps.map(area => area.title).join('、'));
+  }
+  if (report.inputs.overflow) omissions.push(report.inputs.overflow + ' 次输入超出区域容量未保存');
+  if (report.inputs.dropped) omissions.push(report.inputs.dropped + ' 次排队输入随缺口作废');
   if (report.inputs.pending) omissions.push('仍有 ' + report.inputs.pending + ' 次输入待重放');
   return omissions;
 }

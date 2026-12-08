@@ -32,6 +32,12 @@ export function progressSnapshot(route, owners, journal) {
       changed: !sameReading(initialReading(area), owner.row.value),
       required: area.required,
       phase: owner.phase,
+      breached: owner.phase === 'breached',
+      gap: owner.gap ? {
+        overflow: owner.gap.overflow,
+        dropped: owner.gap.dropped,
+        reconfirmed: owner.gap.reconfirmedAt !== null
+      } : null,
       confirmed: claimed,
       pending
     });

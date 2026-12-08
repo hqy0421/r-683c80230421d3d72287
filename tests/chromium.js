@@ -13,7 +13,10 @@ const paths = [
   process.env.CHROME_PATH,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  'C:/Program Files/Microsoft/Edge/Application/msedge.exe'
+  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome'
 ].filter(Boolean);
 
 async function discover() {
@@ -121,10 +124,14 @@ async function runBrowser() {
   const profile = await mkdtemp(join(root, '.browser-'));
   const server = await listenLocal(0);
   const host = 'http://127.0.0.1:' + server.address().port;
-  const process = spawn(exe, [
+  const launchArgs = [
     '--headless=new', '--user-data-dir=' + profile, '--remote-debugging-port=0',
     '--disable-background-networking', '--no-first-run', '--no-default-browser-check', 'about:blank'
-  ], { windowsHide: true, stdio: 'ignore' });
+  ];
+  if (process.platform !== 'win32') {
+    launchArgs.push('--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage');
+  }
+  const child = spawn(exe, launchArgs, { windowsHide: true, stdio: 'ignore' });
   let browser;
   try {
     const connected = await connect(profile);
@@ -214,6 +221,61 @@ async function runBrowser() {
     assert.equal(await browser.evaluate("document.querySelector('#stop-foyer fieldset').disabled"), true);
     assert.match(await (await fetch(roundUrl)).text(), /已交班/);
 
+    // 延时演练的每区容量：超出的输入打开录入缺口，旧输入作废，现场重核后才放行交班。
+    await browser.navigate(begin('training'));
+    const gapReport = () => browser.evaluate('window.hydrateLens?.report()');
+    await eventually('gap round foyer loading', () => browser.evaluate("document.querySelector('#stop-foyer').dataset.phase === 'loading'"));
+    for (let n = 0; n < 5; n++) {
+      await browser.click('#stop-foyer [data-key="up"]');
+      await delay(15);
+    }
+    await eventually('foyer gap opened', async () => {
+      const state = await gapReport();
+      const row = state?.areas.find(area => area.id === 'foyer');
+      return row?.gapOpened !== null && row?.gapReconfirmed === null;
+    });
+    const gapped = await gapReport();
+    const gapRow = gapped.areas.find(area => area.id === 'foyer');
+    assert.ok(gapRow.overflow >= 2, '容量外输入必须显式计入溢出，不能悄悄忽略');
+    assert.equal(gapRow.dropped, 3, '缺口打开时排队的旧输入应作废');
+    assert.equal(gapped.inputs.overflow >= 2, true);
+    assert.equal(gapped.inputs.dropped, 3);
+    assert.equal(gapped.review.ready, false, '未闭合缺口必须阻断交班');
+    assert.deepEqual(gapped.review.gaps, ['foyer']);
+    assert.equal(await browser.evaluate("document.querySelector('#stop-foyer').dataset.phase"), 'breached');
+    assert.equal(await browser.evaluate("!document.querySelector('#stop-foyer [data-reconfirm]').hidden"), true);
+    assert.equal(await browser.evaluate("document.querySelector('#stop-foyer [data-reading]').textContent"), '11 人');
+    // 同页其他区域继续接管，不受缺口影响。
+    await browser.evaluate('document.querySelector("#stop-paper").scrollIntoView({block:"center"})');
+    await eventually('paper unaffected', async () => (await gapReport()).areas.find(area => area.id === 'paper').confirmed !== null);
+    await eventually('foyer editor bound while gap stays open', async () => {
+      const state = await gapReport();
+      const row = state.areas.find(area => area.id === 'foyer');
+      return row.bound !== null && row.gapReconfirmed === null;
+    });
+    // 回到受影响区域，以现场读数重核闭合，旧输入零补算。
+    await browser.evaluate('document.querySelector("#stop-foyer").scrollIntoView({block:"center"})');
+    await delay(120);
+    await browser.click('#stop-foyer [data-reconfirm]');
+    await eventually('foyer gap reconfirmed', async () => (await gapReport()).areas.find(area => area.id === 'foyer').gapReconfirmed !== null);
+    const closedGap = await gapReport();
+    assert.equal(closedGap.review.records.foyer.replayed, 0, '作废的旧输入不得在重核后补算');
+    assert.equal(closedGap.review.gaps.length, 0);
+    assert.equal(await browser.evaluate("document.querySelector('#stop-foyer').dataset.phase"), 'live');
+    const gapValue = closedGap.review.records.foyer.value;
+    await browser.click('#stop-foyer [data-key="up"]');
+    await eventually('fresh input after reconfirm', async () => (await gapReport()).review.records.foyer.value === gapValue + 1);
+    await browser.evaluate('document.querySelector("#stop-aisle").scrollIntoView({block:"center"})');
+    await eventually('aisle bound in gap round', async () => (await gapReport()).areas.find(area => area.id === 'aisle').confirmed !== null);
+    const gapReady = await eventually('gap round handoff released', async () => {
+      const state = await gapReport();
+      return state.review.ready && await browser.evaluate("!document.querySelector('[data-submit]').disabled") ? state : false;
+    });
+    assert.equal(gapReady.summary.breached.length, 0);
+    await browser.evaluate("document.querySelector('[data-submit]').click()");
+    await eventually('gap round sealed', async () => (await gapReport()).closed);
+    const gapSealed = await gapReport();
+
     await browser.navigate(begin('field'));
     const fast = await eventually('field first stop', async () => {
       const state = await report();
@@ -237,13 +299,15 @@ async function runBrowser() {
       trainingInitial: cold,
       trainingReady: reviewed,
       trainingSealed: { closed: sealed.closed, readback: sealed.review.records, sheet },
+      gapRound: { overflow: gapSealed.inputs.overflow, dropped: gapSealed.inputs.dropped, sealed: gapSealed.closed },
       fieldInitial: fast,
       comparison: tell,
       exportedEvidence: { format: exported.format, replayed: exported.takeover.summary.replay, entries: exported.traffic.entries.length },
       localRequests,
-      checks: 5,
+      checks: 6,
       scenarioGroups: ['SSR without JavaScript', 'cold visible boundary and queued click',
         'live click and same-kind module reuse', 'server state, handoff and duty sheet',
+        'per-area replay limit opens an input gap until field reconfirmation',
         'compare browser observations across both profiles']
     };
   } finally {
@@ -251,9 +315,9 @@ async function runBrowser() {
       await browser.command('Browser.close').catch(() => {});
       browser.socket.close();
     }
-    if (process.exitCode === null && process.signalCode === null) {
-      const exited = once(process, 'exit');
-      if (!process.killed) process.kill();
+    if (globalThis.process.exitCode === null && globalThis.process.signalCode === null) {
+      const exited = once(child, 'exit');
+      if (!child.killed) child.kill();
       await exited;
     }
     await new Promise(resolve => server.close(resolve));

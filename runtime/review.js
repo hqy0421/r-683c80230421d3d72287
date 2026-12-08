@@ -5,9 +5,11 @@ export function reviewRound(route, owners, journal, channel) {
   const unread = [];
   const loading = [];
   const failed = [];
+  const gaps = [];
   for (const area of route.sections) {
     const owner = owners.get(area.id);
     records[area.id] = owner.snapshot();
+    if (owner.phase === 'breached') gaps.push(area.id);
     if (area.required && owner.phase !== 'live') unread.push(area.id);
     if (owner.phase === 'failed') failed.push(area.id);
     if (['queued', 'loading', 'binding'].includes(owner.phase)) loading.push(area.id);
@@ -16,6 +18,7 @@ export function reviewRound(route, owners, journal, channel) {
   const pending = journal.totalPending();
   const synced = channel.settled(records);
   const issues = [];
+  if (gaps.length) issues.push('录入缺口待现场重核 ' + gaps.length + ' 处');
   if (failed.length) issues.push('区域接管中止');
   if (pending) issues.push('仍有 ' + pending + ' 次操作待重放');
   if (unread.length) issues.push('待接管必巡点 ' + unread.length + ' 处');
@@ -27,9 +30,10 @@ export function reviewRound(route, owners, journal, channel) {
     dispatch,
     issues,
     failed,
+    gaps,
     pending,
     synced,
-    next: missing?.id ?? unread[0] ?? null,
+    next: gaps[0] ?? missing?.id ?? unread[0] ?? null,
     summary: dispatchSummary(dispatch),
     ready: dispatch.ready && !issues.length && !channel.closed
   };

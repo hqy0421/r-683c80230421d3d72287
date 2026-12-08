@@ -28,7 +28,7 @@ export class RoundStation {
       if (!root || root.dataset.area !== area.id) throw new Error('巡检点与页面不一致');
       this.owners.set(area.id, new AreaOwner(area, view.records[area.id], root));
     }
-    this.journal = new InputJournal(view.route.sections);
+    this.journal = new InputJournal(view.route.sections, view.settings.replayLimit);
     this.timeline = new HandoffTimeline(view.route.sections);
     this.library = new EditorLibrary(view.settings.delay);
     this.channel = new RoundChannel(view, () => this.invalidate());
@@ -45,6 +45,9 @@ export class RoundStation {
     this.index = new RouteIndex(document.querySelector('.stop-index'), this.owners);
     this.inspector = new SyncInspector(view, () => this.review().records);
     this.progress = new ProgressView(document.querySelector('[data-round-progress]'));
+    for (const owner of this.owners.values()) {
+      owner.reconfirmButton?.addEventListener('click', () => this.reconfirm(owner.area.id));
+    }
   }
 
   open() {
@@ -64,7 +67,9 @@ export class RoundStation {
   }
 
   announce(id, phase) {
-    this.owners.get(id).transition(phase);
+    const owner = this.owners.get(id);
+    if (owner.phase === 'breached') return;
+    owner.transition(phase);
     if (phase === 'loading') this.timeline.mark(id, 'loading');
     this.invalidate();
   }
@@ -76,14 +81,41 @@ export class RoundStation {
   }
 
   receive(item) {
-    if (this.closed || this.locking || !this.journal.append(item)) return;
+    if (this.closed || this.locking) return;
     const owner = this.owners.get(item.area);
+    // 已打开缺口的区域：旧输入一律不再接受，直到巡检员现场重核闭合。
+    if (owner.phase === 'breached') {
+      this.journal.noteOverflow(item.area);
+      this.timeline.gap(item.area, { overflow: 1 });
+      this.invalidate();
+      return;
+    }
+    const outcome = this.journal.append(item);
+    if (outcome === 'rejected') return;
+    if (outcome === 'overflow') {
+      this.openGap(owner, item);
+      this.invalidate();
+      return;
+    }
     if (owner.phase === 'live') {
       this.applyPending(owner, false);
       this.channel.stage(item.area, owner.snapshot());
     }
     owner.activity(this.journal.count(item.area));
     this.invalidate();
+  }
+
+  openGap(owner, item) {
+    const dropped = this.journal.discard(owner.area.id);
+    owner.openGap({
+      serial: item.serial,
+      overflow: this.journal.overflowCount(owner.area.id),
+      dropped
+    });
+    this.timeline.gap(owner.area.id, {
+      overflow: 1,
+      dropped
+    });
   }
 
   applyPending(owner, replay) {
@@ -95,14 +127,42 @@ export class RoundStation {
 
   async activate(id) {
     const owner = this.owners.get(id);
+    const wasBreached = owner.phase === 'breached';
     try {
       const editor = await this.library.bind(owner);
+      if (wasBreached || owner.phase === 'breached') {
+        // 缺口未闭合前只挂上编辑器，不重放、不自动确认，等待巡检员现场重核。
+        owner.bindOnly(editor);
+        this.timeline.mark(id, 'bound');
+        this.invalidate();
+        return;
+      }
       owner.connect(editor);
       this.timeline.mark(id, 'bound');
       this.applyPending(owner, true);
       owner.confirm();
       this.timeline.mark(id, 'confirmed');
       this.channel.stage(id, owner.snapshot());
+    } catch (error) {
+      owner.fail(error);
+      this.timeline.failed(id, error);
+    }
+    this.invalidate();
+  }
+
+  async reconfirm(id) {
+    const owner = this.owners.get(id);
+    if (!owner || owner.phase !== 'breached' || this.locking || this.closed) return;
+    try {
+      if (!owner.editor) {
+        const editor = await this.library.bind(owner);
+        owner.bindOnly(editor);
+        this.timeline.mark(id, 'bound');
+      }
+      const snapshot = owner.reconfirm();
+      this.timeline.gapClosed(id);
+      this.timeline.mark(id, 'confirmed');
+      this.channel.stage(id, snapshot);
     } catch (error) {
       owner.fail(error);
       this.timeline.failed(id, error);

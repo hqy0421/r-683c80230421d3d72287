@@ -4,8 +4,8 @@ import { compareSnapshot, decodeSnapshot, matchRevisions, RoundError } from './c
 import { makeReceipt } from './receipt.js';
 
 export const PROFILES = Object.freeze({
-  field: { label: '现场速度', delay: 0, parallel: 2 },
-  training: { label: '延时演练', delay: 650, parallel: 1 }
+  field: { label: '现场速度', delay: 0, parallel: 2, replayLimit: null },
+  training: { label: '延时演练', delay: 650, parallel: 1, replayLimit: 3 }
 });
 
 export class RoundSession {

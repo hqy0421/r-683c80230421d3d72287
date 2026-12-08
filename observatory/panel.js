@@ -69,6 +69,8 @@ export class ExperimentPanel {
       metric('首区确认', ms(summary.firstReady)),
       metric('必巡点全部确认', ms(summary.allRequired)),
       metric('等待接管的输入', String(report.inputs.pending)),
+      metric('未闭合录入缺口', String(summary.breached.length)),
+      metric('容量外未保存输入', String(report.inputs.overflow)),
       metric('文档隐藏时间', ms(report.documentLifecycle.totals.hidden)),
       metric('长任务（最近 128 条）', browser.supported.includes('longtask') ? String(browser.longTasks.length) : '不可用')
     );

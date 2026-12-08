@@ -6,6 +6,7 @@ const phases = {
   loading: '载入中',
   binding: '重放输入',
   live: '已接管',
+  breached: '录入缺口',
   failed: '未接管'
 };
 
@@ -18,6 +19,9 @@ function readingRow(item) {
   detail.textContent = item.now + ' · ' + phases[item.phase];
   if (item.changed) detail.append('，初始 ' + item.from);
   if (item.pending) detail.append(' · ' + item.pending + ' 次待重放');
+  if (item.breached) {
+    detail.append(' · ' + item.gap.overflow + ' 次输入未保存，待现场重核');
+  }
   row.append(headline, detail);
   return row;
 }
